@@ -12,9 +12,10 @@ exclude_lines =
     if TYPE_CHECKING:
     \.\.\.
 
-# Streamlit render_* functions only issue st.* calls and cannot run outside a
-# script-run context. Every branch, filter and format decision they rely on lives
-# in pure functions in the same modules, which the suite covers directly.
+# Streamlit render functions only issue st.* calls and cannot run outside a
+# script-run context; app/main.py's main() is the same, one long st.* script.
+# Every branch, filter and format decision they rely on lives in pure functions in
+# the same modules, and the suite covers those directly. Nothing else is excluded.
 exclude_also =
-    ^def render_
-    ^    def render_
+    ^def render
+    ^def main\(
