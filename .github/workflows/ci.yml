@@ -1,0 +1,116 @@
+name: CI
+
+# Every change reaching main goes through this: a PR cannot merge without it green.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ["feature/**"]
+  workflow_dispatch:
+
+concurrency:
+  # A second push to the same branch cancels the first — the runner is a single
+  # Mac and the test database name is fixed, so two concurrent runs would collide.
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The suite creates and drops this itself. The real service_manager_eclerx is
+  # never touched by CI — only cd.yml migrates that one.
+  TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/service_manager_eclerx_test
+  ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+  OLLAMA_HOST: http://localhost:11434
+  OLLAMA_MODEL: llama3.1
+  PYTHONPATH: ${{ github.workspace }}
+
+jobs:
+  test:
+    name: Lint, migrate, test
+    runs-on: self-hosted
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements.txt
+
+      - name: Lint (ruff)
+        run: .venv/bin/ruff check app/ test/ migrations/ scripts/
+
+      - name: Format check (black)
+        run: .venv/bin/black --check app/ test/ migrations/ scripts/
+
+      - name: Confirm Postgres is reachable
+        run: |
+          .venv/bin/python - <<'PY'
+          import os, psycopg
+          with psycopg.connect(os.environ["ADMIN_DATABASE_URL"], connect_timeout=5) as conn:
+              print("Postgres:", conn.execute("SHOW server_version").fetchone()[0])
+          PY
+
+      - name: Migrate the test database
+        run: |
+          DATABASE_URL="$TEST_DATABASE_URL" \
+            .venv/bin/python -m migrations.runner --create-db
+
+      - name: Run tests with coverage
+        run: |
+          DATABASE_URL="$TEST_DATABASE_URL" KEEP_TEST_DATABASE=1 \
+            .venv/bin/python -m pytest \
+              -m "unit or db or integration" \
+              --cov=app \
+              --cov-report=term-missing \
+              --cov-report=xml:coverage.xml \
+              --cov-report=html:htmlcov \
+              --cov-fail-under=85 \
+              --junitxml=junit.xml
+
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo "### CI result"
+            echo
+            echo "| Item | Value |"
+            echo "|---|---|"
+            echo "| Commit | \`${GITHUB_SHA:0:8}\` |"
+            echo "| Branch | \`${GITHUB_REF_NAME}\` |"
+            echo "| Test database | \`service_manager_eclerx_test\` |"
+            if [ -f coverage.xml ]; then
+              PCT=$(.venv/bin/python -c "import xml.etree.ElementTree as E; print(f\"{float(E.parse('coverage.xml').getroot().get('line-rate'))*100:.1f}%\")")
+              echo "| Line coverage | ${PCT} (threshold 85%) |"
+            fi
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ github.run_id }}
+          path: |
+            coverage.xml
+            htmlcov/
+            junit.xml
+          retention-days: 14
+          if-no-files-found: warn
+
+      # Runs even when the tests fail, so a red run never leaves a stale database
+      # behind to poison the next one.
+      - name: Drop the test database
+        if: always()
+        run: |
+          DATABASE_URL="$TEST_DATABASE_URL" \
+            .venv/bin/python -m migrations.runner --drop-db

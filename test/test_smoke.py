@@ -126,6 +126,7 @@ def _health_response():
         return None
 
 
+@pytest.mark.streamlit
 def test_streamlit_health_endpoint_responds_200():
     response = _health_response()
     if response is None:
@@ -133,6 +134,7 @@ def test_streamlit_health_endpoint_responds_200():
     assert response.status_code == 200
 
 
+@pytest.mark.streamlit
 def test_streamlit_serves_the_application_page():
     settings = get_settings()
     if _health_response() is None:
