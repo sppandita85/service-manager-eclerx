@@ -1,0 +1,21 @@
+# Lint/format config only — the project is not packaged, it is deployed as a directory.
+# ci.yml runs `ruff check app/ test/` and `black --check` against these settings.
+
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4"]
+ignore = [
+    # Long lines are black's job; it leaves seeded SQL strings and prompts alone.
+    "E501",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests legitimately shadow fixtures and use assert-heavy style.
+"test/*" = ["B011"]
