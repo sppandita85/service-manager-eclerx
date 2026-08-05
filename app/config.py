@@ -33,6 +33,7 @@ class Settings:
     search_weight_fts: float
     search_weight_keyword: float
     search_weight_trgm: float
+    search_trgm_min: float
 
     # Streamlit
     streamlit_port: int
@@ -75,11 +76,12 @@ def load_settings() -> Settings:
         ollama_host=_get("OLLAMA_HOST", "http://localhost:11434"),
         ollama_model=_get("OLLAMA_MODEL", "llama3.1"),
         ollama_timeout_s=float(_get("OLLAMA_TIMEOUT_S", "90")),
-        match_threshold=float(_get("MATCH_THRESHOLD", "0.25")),
+        match_threshold=float(_get("MATCH_THRESHOLD", "0.10")),
         search_top_n=int(_get("SEARCH_TOP_N", "3")),
         search_weight_fts=float(_get("SEARCH_WEIGHT_FTS", "0.5")),
         search_weight_keyword=float(_get("SEARCH_WEIGHT_KEYWORD", "0.3")),
         search_weight_trgm=float(_get("SEARCH_WEIGHT_TRGM", "0.2")),
+        search_trgm_min=float(_get("SEARCH_TRGM_MIN", "0.5")),
         streamlit_port=int(_get("STREAMLIT_PORT", "8501")),
         streamlit_health_path=_get("STREAMLIT_HEALTH_PATH", "/_stcore/health"),
     )
