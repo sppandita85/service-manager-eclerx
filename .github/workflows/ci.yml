@@ -108,9 +108,13 @@ jobs:
           if-no-files-found: warn
 
       # Runs even when the tests fail, so a red run never leaves a stale database
-      # behind to poison the next one.
+      # behind to poison the next one. Falls back to the system interpreter,
+      # because a failure early enough (setup-python, pip install) means .venv
+      # does not exist — and that is exactly when cleanup must still happen.
       - name: Drop the test database
         if: always()
         run: |
-          DATABASE_URL="$TEST_DATABASE_URL" \
-            .venv/bin/python -m migrations.runner --drop-db
+          PY=.venv/bin/python
+          [ -x "$PY" ] || PY="$(command -v python3.11 || command -v python3)"
+          DATABASE_URL="$TEST_DATABASE_URL" "$PY" -m migrations.runner --drop-db \
+            || echo "::warning::could not drop the test database"
