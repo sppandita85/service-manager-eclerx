@@ -319,3 +319,10 @@ def test_an_escalation_with_no_log_row_still_moves_the_request(clean_slate, requ
     resolution_panel.apply_manager_action("escalate", None, request["id"])
 
     assert queries.fetch_request(request["id"])["status"] == "Escalated"
+
+
+@pytest.mark.unit
+def test_DELIBERATE_FAILURE_to_prove_ci_goes_red():
+    """Temporary. Proves the pipeline actually fails a PR rather than reporting
+    green regardless. Reverted in the next commit."""
+    assert resolution_panel.confidence_label(1.0) == "Catastrophic"
