@@ -37,16 +37,28 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # See the note in ci.yml: actions/setup-python's macOS builds hardcode
+      # /Users/runner/hostedtoolcache and cannot run on a self-hosted Mac.
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        run: |
+          PY="$(command -v python3.11)"
+          if [ -z "$PY" ]; then
+            echo "::error::python3.11 is not installed on this runner"
+            exit 1
+          fi
+          echo "PYTHON=$PY" >> "$GITHUB_ENV"
+          echo "Using $("$PY" --version) at $PY"
+
+      - name: Cache pip downloads
+        uses: actions/cache@v4
         with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
+          path: ~/Library/Caches/pip
+          key: pip-${{ runner.os }}-py311-${{ hashFiles('requirements.txt') }}
+          restore-keys: pip-${{ runner.os }}-py311-
 
       - name: Install dependencies
         run: |
-          python -m venv .venv
+          "$PYTHON" -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
           .venv/bin/python -m pip install -r requirements.txt
 
