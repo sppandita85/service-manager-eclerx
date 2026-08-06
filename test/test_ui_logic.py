@@ -12,7 +12,7 @@ import pytest
 
 from app.db import queries
 from app.db.models import CHANNELS, PRIORITIES, STATUSES
-from app.ui import request_detail, request_list, resolution_panel
+from app.ui import request_detail, request_list, resolution_panel, sent_emails
 
 NOW = datetime(2026, 8, 5, 12, 0, tzinfo=UTC)
 
@@ -319,3 +319,82 @@ def test_an_escalation_with_no_log_row_still_moves_the_request(clean_slate, requ
     resolution_panel.apply_manager_action("escalate", None, request["id"])
 
     assert queries.fetch_request(request["id"])["status"] == "Escalated"
+
+
+# --- sent emails -------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_format_email_summary_contains_the_fields_a_manager_scans_for():
+    email = {
+        "request_ref": "REQ-1002",
+        "recipient_name": "Daniel Okafor",
+        "subject": "Re: Charged twice in March and nobody has replied",
+        "sent_at": NOW - timedelta(minutes=35),
+    }
+
+    line = sent_emails.format_email_summary(email, NOW)
+
+    assert "REQ-1002" in line
+    assert "Daniel Okafor" in line
+    assert "Re: Charged twice" in line
+    assert "35m ago" in line
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("action_key", ["accept", "edit"])
+def test_accepting_a_resolution_logs_a_sent_email(clean_slate, request_by_ref, action_key):
+    request = request_by_ref("REQ-1002")
+    log_id = queries.insert_resolution_log(request["id"], None, 0.2, "the agent's draft", 0.5)
+
+    resolution_panel.apply_manager_action(action_key, log_id, request["id"], None)
+
+    sent = queries.fetch_sent_emails_for_request(request["id"])
+    assert len(sent) == 1
+    assert sent[0]["recipient_email"] == request["customer_email"]
+    assert sent[0]["recipient_name"] == request["customer_name"]
+    assert sent[0]["subject"] == f"Re: {request['subject']}"
+    assert sent[0]["body"] == "the agent's draft"
+
+
+@pytest.mark.db
+def test_editing_before_accepting_sends_the_edited_text(clean_slate, request_by_ref):
+    request = request_by_ref("REQ-1002")
+    log_id = queries.insert_resolution_log(request["id"], None, 0.2, "the agent's draft", 0.5)
+
+    resolution_panel.apply_manager_action("edit", log_id, request["id"], "the manager's rewrite")
+
+    sent = queries.fetch_sent_emails_for_request(request["id"])
+    assert sent[0]["body"] == "the manager's rewrite"
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("action_key", ["reject", "escalate"])
+def test_reject_and_escalate_do_not_send_an_email(clean_slate, request_by_ref, action_key):
+    request = request_by_ref("REQ-1002")
+    log_id = queries.insert_resolution_log(request["id"], None, 0.2, "the agent's draft", 0.5)
+
+    resolution_panel.apply_manager_action(action_key, log_id, request["id"])
+
+    assert queries.fetch_sent_emails_for_request(request["id"]) == []
+
+
+@pytest.mark.db
+def test_accepting_with_no_log_row_does_not_crash_and_sends_nothing(clean_slate, request_by_ref):
+    """The manager can Accept a request that was never processed by the agent —
+    apply_manager_action must not raise just because there is no log to read back."""
+    request = request_by_ref("REQ-1002")
+
+    resolution_panel.apply_manager_action("accept", None, request["id"])
+
+    assert queries.fetch_sent_emails_for_request(request["id"]) == []
+
+
+@pytest.mark.db
+def test_accepting_with_a_log_id_that_no_longer_exists_does_not_crash(clean_slate, request_by_ref):
+    """log_id comes from cached session state; a stale id must not raise."""
+    request = request_by_ref("REQ-1002")
+
+    resolution_panel.apply_manager_action("accept", 10**9, request["id"])
+
+    assert queries.fetch_sent_emails_for_request(request["id"]) == []
