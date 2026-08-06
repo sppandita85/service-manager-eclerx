@@ -20,7 +20,6 @@ concurrency:
 
 env:
   PYTHONPATH: ${{ github.workspace }}
-  DEPLOY_ROOT: ${{ github.workspace }}/../deploys/service-manager-eclerx
 
 jobs:
   deploy:
