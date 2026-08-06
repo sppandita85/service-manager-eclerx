@@ -1,0 +1,22 @@
+# Secrets — never commit. See .env.example for the template.
+.env
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Deploy artefacts produced on this machine by cd.yml / scripts/deploy.sh
+backups/
+logs/
+run/
+
+# macOS
+.DS_Store

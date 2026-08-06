@@ -1,0 +1,21 @@
+[run]
+source = app
+branch = True
+
+[report]
+show_missing = True
+skip_covered = False
+exclude_lines =
+    pragma: no cover
+    if __name__ == .__main__.:
+    raise NotImplementedError
+    if TYPE_CHECKING:
+    \.\.\.
+
+# Streamlit render functions only issue st.* calls and cannot run outside a
+# script-run context; app/main.py's main() is the same, one long st.* script.
+# Every branch, filter and format decision they rely on lives in pure functions in
+# the same modules, and the suite covers those directly. Nothing else is excluded.
+exclude_also =
+    ^def render
+    ^def main\(

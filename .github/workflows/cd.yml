@@ -1,0 +1,211 @@
+name: CD
+
+# Fires on merge to main, i.e. after ci.yml went green on the PR and the PR was
+# approved. workflow_dispatch is there for a manual redeploy or a dry run.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      fail_smoke_test:
+        description: "Deliberately fail the smoke test, to exercise the rollback path"
+        type: boolean
+        default: false
+
+concurrency:
+  # Never two deploys at once — they would fight over port 8501, the PID file and
+  # the `current` symlink.
+  group: cd-production
+  cancel-in-progress: false
+
+env:
+  PYTHONPATH: ${{ github.workspace }}
+  DEPLOY_ROOT: ${{ github.workspace }}/../deploys/service-manager-eclerx
+
+jobs:
+  deploy:
+    name: Deploy to local-prod
+    runs-on: self-hosted
+    # The environment carries the required-reviewer rule, so this job pauses for
+    # approval before it touches the real database.
+    environment:
+      name: local-prod
+      url: http://localhost:8501
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # See the note in ci.yml: actions/setup-python's macOS builds hardcode
+      # /Users/runner/hostedtoolcache and cannot run on a self-hosted Mac.
+      - name: Set up Python 3.11
+        run: |
+          PY="$(command -v python3.11)"
+          if [ -z "$PY" ]; then
+            echo "::error::python3.11 is not installed on this runner"
+            exit 1
+          fi
+          echo "PYTHON=$PY" >> "$GITHUB_ENV"
+          echo "Using $("$PY" --version) at $PY"
+
+      - name: Cache pip downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/pip
+          key: pip-${{ runner.os }}-py311-${{ hashFiles('requirements.txt') }}
+          restore-keys: pip-${{ runner.os }}-py311-
+
+      - name: Install dependencies
+        run: |
+          "$PYTHON" -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements.txt
+
+      - name: Restore the deploy .env
+        # .env is gitignored, so the checkout has none. The machine keeps the real
+        # one next to the deploy root; fall back to the template so a first deploy
+        # on a clean machine still runs on defaults rather than failing here.
+        run: |
+          if [ -f "$HOME/deploys/service-manager-eclerx/.env" ]; then
+            cp "$HOME/deploys/service-manager-eclerx/.env" .env
+            echo "Using the machine's deploy .env"
+          else
+            cp .env.example .env
+            echo "::warning::No deploy .env found; using .env.example defaults"
+          fi
+
+      # ---------------------------------------------------------------- 1 ----
+      - name: "Stage 1 — Pre-flight service check"
+        run: .venv/bin/python -m scripts.service_check
+
+      # ---------------------------------------------------------------- 2 ----
+      - name: "Stage 2 — Back up the database"
+        id: backup
+        run: |
+          DUMP=$(./scripts/backup.sh create | tail -n1)
+          echo "dump=$DUMP" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Stage 2 — Backup"
+            echo
+            echo "- Dump: \`$(basename "$DUMP")\` ($(du -h "$DUMP" | cut -f1))"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "Stage 2 — Migrate service_manager_eclerx"
+        id: migrate
+        run: |
+          set -o pipefail
+          .venv/bin/python -m migrations.runner --create-db 2>&1 | tee migrate.log
+          {
+            echo "- Migration output:"
+            echo '```'
+            cat migrate.log
+            echo '```'
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "Stage 2 — Restore the backup if migration failed"
+        if: failure() && steps.migrate.outcome == 'failure'
+        run: |
+          echo "::error::Migration failed — restoring ${{ steps.backup.outputs.dump }}"
+          ./scripts/backup.sh restore "${{ steps.backup.outputs.dump }}"
+          echo "- ❌ Migration failed; database restored from backup" >> "$GITHUB_STEP_SUMMARY"
+
+      # ---------------------------------------------------------------- 3 ----
+      # Runs against the freshly migrated database, before the app is swapped, so
+      # a bad migration is caught while the old release is still serving.
+      - name: "Stage 3 — Smoke test the migrated database"
+        run: .venv/bin/python -m scripts.smoke_test --pre-deploy
+
+      - name: "Stage 3 — Break the smoke test on purpose"
+        if: inputs.fail_smoke_test
+        run: |
+          echo "::warning::fail_smoke_test was requested — forcing a failure to exercise rollback"
+          echo "- ⚠️ Deliberate smoke test failure requested" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      # ---------------------------------------------------------------- 4 ----
+      - name: "Stage 4 — Deploy"
+        id: deploy
+        run: ./scripts/deploy.sh deploy
+
+      # ---------------------------------------------------------------- 5 ----
+      - name: "Stage 5 — Post-deploy verification"
+        id: verify
+        run: |
+          set -o pipefail
+          .venv/bin/python -m scripts.smoke_test 2>&1 | tail -n 40
+          echo "Confirming the request queue returns rows:"
+          .venv/bin/python - <<'PY'
+          import psycopg
+          from app.config import get_settings
+          url = get_settings().database_url
+          with psycopg.connect(url) as conn:
+              rows = conn.execute(
+                  "SELECT request_ref FROM requests ORDER BY received_at DESC LIMIT 5"
+              ).fetchall()
+          assert rows, "the request queue returned no rows after deploy"
+          print(f"queue OK — newest: {', '.join(r[0] for r in rows)}")
+          PY
+          ./scripts/deploy.sh status
+
+      - name: "Stage 5 — Summary"
+        if: success()
+        run: |
+          {
+            echo "### ✅ Deploy succeeded"
+            echo
+            echo "| Stage | Result |"
+            echo "|---|---|"
+            echo "| 1 Pre-flight service check | ✅ |"
+            echo "| 2 Backup + migrate | ✅ |"
+            echo "| 3 Smoke test (pre-deploy) | ✅ |"
+            echo "| 4 Deploy | ✅ |"
+            echo "| 5 Post-deploy verification | ✅ |"
+            echo "| 6 Rollback | not needed |"
+            echo
+            echo "App: <http://localhost:8501>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # ---------------------------------------------------------------- 6 ----
+      # Fires if ANY stage above failed. Restores the previous release directory
+      # and the database dump taken in stage 2, then restarts.
+      - name: "Stage 6 — Rollback"
+        if: failure()
+        run: |
+          echo "::error::Deploy failed — rolling back"
+          {
+            echo "### ❌ Deploy failed — rolling back"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "${{ steps.backup.outputs.dump }}" ] && [ -s "${{ steps.backup.outputs.dump }}" ]; then
+            echo "Restoring database from ${{ steps.backup.outputs.dump }}"
+            ./scripts/backup.sh restore "${{ steps.backup.outputs.dump }}"
+            echo "- Database restored from \`$(basename '${{ steps.backup.outputs.dump }}')\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No usable backup — the failure happened before one was taken"
+            echo "- No database restore needed (failed before backup)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          # Only roll the code back if this run actually swapped it. A failure in
+          # stages 1-3 leaves the previous release serving and untouched.
+          if [ "${{ steps.deploy.outcome }}" = "success" ] || [ "${{ steps.verify.outcome }}" = "failure" ]; then
+            ./scripts/deploy.sh rollback || echo "::warning::code rollback failed"
+          else
+            echo "Code was never swapped; leaving the running release alone"
+            echo "- Code rollback not needed (never swapped)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          ./scripts/deploy.sh status
+
+      - name: "Upload deploy logs"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-logs-${{ github.run_id }}
+          path: |
+            migrate.log
+            backups/*.dump
+          retention-days: 14
+          if-no-files-found: ignore
