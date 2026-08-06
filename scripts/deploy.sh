@@ -108,7 +108,14 @@ start_app() {
     log "starting from $release with $python"
     (
         cd "$release"
-        PYTHONPATH="$release" nohup "$python" -m streamlit run app/main.py \
+        # unset RUNNER_TRACKING_ID: when this script runs inside a GitHub Actions
+        # job (cd.yml), the runner injects that variable into every process the job
+        # starts and kills anything still carrying it once the job completes —
+        # nohup only blocks SIGHUP, it does not protect against this. Stripping it
+        # before backgrounding is what lets the deployed app outlive the CD run
+        # that started it. No effect when run by hand outside a job.
+        env -u RUNNER_TRACKING_ID \
+            PYTHONPATH="$release" nohup "$python" -m streamlit run app/main.py \
             --server.port "$STREAMLIT_PORT" \
             --server.headless true \
             --server.fileWatcherType none \
