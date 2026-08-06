@@ -252,6 +252,18 @@ def set_manager_action(
     return _execute(sql, (manager_action, proposed_resolution, log_id), conn) > 0
 
 
+def fetch_resolution_log(
+    log_id: int, conn: psycopg.Connection | None = None
+) -> dict[str, Any] | None:
+    sql = """
+        SELECT id, request_id, matched_issue_id, match_score, proposed_resolution,
+               agent_confidence, manager_action, processing_seconds, created_at
+        FROM resolution_log WHERE id = %s
+    """
+    rows = _fetch_all(sql, (log_id,), conn)
+    return rows[0] if rows else None
+
+
 def fetch_logs_for_request(
     request_id: int, conn: psycopg.Connection | None = None
 ) -> list[dict[str, Any]]:
@@ -273,6 +285,66 @@ def queue_counts(conn: psycopg.Connection | None = None) -> dict[str, int]:
     """Requests per status, for the queue header."""
     rows = _fetch_all("SELECT status, count(*) AS n FROM requests GROUP BY status", None, conn)
     return {r["status"]: r["n"] for r in rows}
+
+
+# ---------------------------------------------------------------------------
+# Sent emails
+#
+# No real delivery — this app runs fully offline. app.ui.resolution_panel logs a
+# row here the moment a manager Accepts or Edits & Accepts a resolution, preserving
+# exactly what would have gone out to the customer.
+# ---------------------------------------------------------------------------
+
+
+def insert_sent_email(
+    request_id: int,
+    resolution_log_id: int,
+    recipient_name: str,
+    recipient_email: str,
+    subject: str,
+    body: str,
+    conn: psycopg.Connection | None = None,
+) -> int:
+    sql = """
+        INSERT INTO sent_emails
+            (request_id, resolution_log_id, recipient_name, recipient_email, subject, body)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        RETURNING id
+    """
+    params = (request_id, resolution_log_id, recipient_name, recipient_email, subject, body)
+    return _fetch_all(sql, params, conn)[0]["id"]
+
+
+def fetch_sent_emails(
+    limit: int = 200, conn: psycopg.Connection | None = None
+) -> list[dict[str, Any]]:
+    """Every sent email, newest first, for the Sent Emails tab."""
+    sql = """
+        SELECT e.id, e.request_id, e.resolution_log_id, e.recipient_name,
+               e.recipient_email, e.subject, e.body, e.sent_at, r.request_ref
+        FROM sent_emails e
+        JOIN requests r ON r.id = e.request_id
+        ORDER BY e.sent_at DESC, e.id DESC
+        LIMIT %s
+    """
+    return _fetch_all(sql, (limit,), conn)
+
+
+def fetch_sent_emails_for_request(
+    request_id: int, conn: psycopg.Connection | None = None
+) -> list[dict[str, Any]]:
+    sql = """
+        SELECT id, request_id, resolution_log_id, recipient_name, recipient_email,
+               subject, body, sent_at
+        FROM sent_emails
+        WHERE request_id = %s
+        ORDER BY sent_at DESC, id DESC
+    """
+    return _fetch_all(sql, (request_id,), conn)
+
+
+def count_sent_emails(conn: psycopg.Connection | None = None) -> int:
+    return _fetch_all("SELECT count(*) AS n FROM sent_emails", None, conn)[0]["n"]
 
 
 # ---------------------------------------------------------------------------

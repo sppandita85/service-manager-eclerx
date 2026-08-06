@@ -13,7 +13,7 @@ from app.agent.graph import run_agent
 from app.config import get_settings
 from app.db import queries
 from app.db.connection import DatabaseUnavailable
-from app.ui import request_detail, request_list, resolution_panel
+from app.ui import request_detail, request_list, resolution_panel, sent_emails
 
 st.set_page_config(
     page_title="Service Support Manager — eClerx",
@@ -43,36 +43,42 @@ def main() -> None:
         st.error(str(exc))
         st.stop()
 
-    left, right = st.columns([1, 2], gap="large")
+    tab_queue, tab_sent = st.tabs(["📋 Request Queue", "📧 Sent Emails"])
 
-    with left:
-        selected_id = request_list.render(st.session_state.get("selected_request_id"))
+    with tab_queue:
+        left, right = st.columns([1, 2], gap="large")
 
-    with right:
-        request = queries.fetch_request(selected_id) if selected_id else None
-        process_pressed = request_detail.render(request)
+        with left:
+            selected_id = request_list.render(st.session_state.get("selected_request_id"))
 
-        if request is not None:
-            key = agent_state_key(request["id"])
+        with right:
+            request = queries.fetch_request(selected_id) if selected_id else None
+            process_pressed = request_detail.render(request)
 
-            if process_pressed:
-                started = time.monotonic()
-                with st.spinner(f"Agent running against {settings.ollama_model}…"):
-                    st.session_state[key] = run_agent(request)
-                st.caption(f"Completed in {time.monotonic() - started:.1f}s")
+            if request is not None:
+                key = agent_state_key(request["id"])
 
-            resolution_panel.render(st.session_state.get(key), request)
+                if process_pressed:
+                    started = time.monotonic()
+                    with st.spinner(f"Agent running against {settings.ollama_model}…"):
+                        st.session_state[key] = run_agent(request)
+                    st.caption(f"Completed in {time.monotonic() - started:.1f}s")
 
-            history = queries.fetch_logs_for_request(request["id"])
-            if history:
-                with st.expander(f"Previous agent runs ({len(history)})"):
-                    for row in history:
-                        st.markdown(
-                            f"`{row['created_at']:%d %b %H:%M}` — "
-                            f"{row['issue_code'] or 'no match'} · "
-                            f"score {resolution_panel.format_score(row['match_score'])} · "
-                            f"**{row['manager_action']}**"
-                        )
+                resolution_panel.render(st.session_state.get(key), request)
+
+                history = queries.fetch_logs_for_request(request["id"])
+                if history:
+                    with st.expander(f"Previous agent runs ({len(history)})"):
+                        for row in history:
+                            st.markdown(
+                                f"`{row['created_at']:%d %b %H:%M}` — "
+                                f"{row['issue_code'] or 'no match'} · "
+                                f"score {resolution_panel.format_score(row['match_score'])} · "
+                                f"**{row['manager_action']}**"
+                            )
+
+    with tab_sent:
+        sent_emails.render()
 
 
 if __name__ == "__main__":

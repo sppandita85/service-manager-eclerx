@@ -66,7 +66,35 @@ def apply_manager_action(
     if log_id is not None:
         queries.set_manager_action(log_id, manager_action, edited_text)
     queries.update_request_status(request_id, new_status)
+
+    if action_key in {"accept", "edit"} and log_id is not None:
+        _log_sent_email(log_id, request_id)
+
     return manager_action, new_status
+
+
+def _log_sent_email(log_id: int, request_id: int) -> int | None:
+    """Record the accepted resolution as an email to the customer.
+
+    No real delivery — the app runs fully offline. Reads the resolution text back
+    from resolution_log rather than taking it as a parameter, because
+    set_manager_action just wrote the final text there (edited or not) via its own
+    COALESCE — reading it back is the single source of truth instead of
+    duplicating that "was it edited" branch here.
+    """
+    request = queries.fetch_request(request_id)
+    log_row = queries.fetch_resolution_log(log_id)
+    if request is None or log_row is None:
+        return None
+
+    return queries.insert_sent_email(
+        request_id=request_id,
+        resolution_log_id=log_id,
+        recipient_name=request["customer_name"],
+        recipient_email=request["customer_email"],
+        subject=f"Re: {request['subject']}",
+        body=log_row["proposed_resolution"],
+    )
 
 
 def render(state: AgentState | None, request: dict[str, Any]) -> None:
